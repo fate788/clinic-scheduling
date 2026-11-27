@@ -1,5 +1,241 @@
 "use strict";
 
+const shellPickers = (() => {
+  const fields = new WeakMap();
+  let opened = null;
+  let serial = 0;
+  let frame = 0;
+
+  function close() {
+    if (!opened) return;
+    opened.field.button.setAttribute("aria-expanded", "false");
+    opened.field.button.removeAttribute("aria-controls");
+    opened.field.button.removeAttribute("aria-activedescendant");
+    opened.menu.remove();
+    opened = null;
+    cancelAnimationFrame(frame);
+    frame = 0;
+  }
+
+  function refresh(field) {
+    const {select, button, value} = field;
+    value.textContent = select.selectedOptions[0]?.label || "请选择";
+    button.disabled = select.matches(":disabled");
+    button.setAttribute("aria-required", String(select.required));
+    if (opened?.field === field) close();
+  }
+
+  function position() {
+    if (!opened) return;
+    const {field, menu} = opened;
+    if (!field.button.isConnected || field.button.disabled) return close();
+    const anchor = field.button.getBoundingClientRect();
+    const viewport = window.visualViewport;
+    const left = (viewport?.offsetLeft || 0) + 8;
+    const top = (viewport?.offsetTop || 0) + 8;
+    const width = (viewport?.width || document.documentElement.clientWidth) - 16;
+    let bottom = top + (viewport?.height || document.documentElement.clientHeight) - 16;
+    const footer = document.querySelector("footer.footer");
+    if (footer && !field.button.closest("dialog")) {
+      const rect = footer.getBoundingClientRect();
+      if (rect.height && rect.top > top && rect.top < bottom) bottom = rect.top - 6;
+    }
+    if (!anchor.width || anchor.bottom < top || anchor.top > bottom) return close();
+    menu.style.minWidth = Math.min(anchor.width, width) + "px";
+    menu.style.maxWidth = width + "px";
+    menu.style.width = "max-content";
+    const below = Math.max(0, bottom - anchor.bottom - 6);
+    const above = Math.max(0, anchor.top - top - 6);
+    const desired = Math.min(menu.scrollHeight + 2, 320);
+    const flip = below < desired && above > below;
+    menu.style.maxHeight = Math.min(flip ? above : below, 320) + "px";
+    const rect = menu.getBoundingClientRect();
+    menu.style.left = Math.max(left, Math.min(anchor.left, left + width - rect.width)) + "px";
+    menu.style.top = (flip ? anchor.top - 6 - rect.height : anchor.bottom + 6) + "px";
+  }
+
+  function schedulePosition(event) {
+    if (!opened || frame || event.target === opened.menu) return;
+    frame = requestAnimationFrame(() => { frame = 0; position(); });
+  }
+
+  function highlight(row, reveal = true) {
+    if (!row || !opened) return;
+    opened.active?.classList.remove("is-active");
+    opened.active = row;
+    row.classList.add("is-active");
+    opened.field.button.setAttribute("aria-activedescendant", row.id);
+    if (!reveal) return;
+    const bounds = opened.menu.getBoundingClientRect();
+    const rect = row.getBoundingClientRect();
+    if (rect.top < bounds.top + 3) opened.menu.scrollTop += rect.top - bounds.top - 3;
+    else if (rect.bottom > bounds.bottom - 3) opened.menu.scrollTop += rect.bottom - bounds.bottom + 3;
+  }
+
+  function choose(row) {
+    if (!opened || !row || row.getAttribute("aria-disabled") === "true") return;
+    const {select, button, value} = opened.field;
+    const index = Number(row.dataset.index);
+    close();
+    button.focus({preventScroll: true});
+    if (index === select.selectedIndex) return;
+    select.selectedIndex = index;
+    value.textContent = select.options[index].label;
+    select.dispatchEvent(new Event("change", {bubbles: true}));
+  }
+
+  function open(field) {
+    close();
+    const {select, button} = field;
+    if (button.disabled) return;
+    const menu = document.createElement("div");
+    menu.id = button.id + "-list";
+    menu.className = "pick-list";
+    menu.setAttribute("role", "listbox");
+    menu.setAttribute("aria-label", button.getAttribute("aria-label"));
+    menu.style.position = "fixed";
+    const enabled = [];
+    for (const option of select.options) {
+      if (option.hidden || option.parentElement.hidden && option.parentElement !== select) continue;
+      const row = document.createElement("div");
+      row.id = menu.id + "-" + option.index;
+      row.className = "pick-option";
+      row.dataset.index = String(option.index);
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", String(option.selected));
+      row.textContent = option.label;
+      if (option.matches(":disabled")) row.setAttribute("aria-disabled", "true");
+      else enabled.push(row);
+      menu.append(row);
+    }
+    menu.addEventListener("mousedown", event => event.preventDefault());
+    menu.addEventListener("pointerover", event => {
+      const row = event.target.closest(".pick-option");
+      if (event.pointerType === "mouse" && enabled.includes(row)) highlight(row, false);
+    });
+    menu.addEventListener("click", event => choose(event.target.closest(".pick-option")));
+    (button.closest("dialog[open]") || document.body).append(menu);
+    opened = {field, menu, enabled, active: null, buffer: "", typedAt: 0};
+    button.setAttribute("aria-controls", menu.id);
+    button.setAttribute("aria-expanded", "true");
+    position();
+    highlight(enabled.find(row => Number(row.dataset.index) === select.selectedIndex) || enabled[0]);
+  }
+
+  function typeAhead(key) {
+    const state = opened;
+    const now = performance.now();
+    state.buffer = (now - state.typedAt < 800 ? state.buffer : "") + key.toLocaleLowerCase();
+    state.typedAt = now;
+    const repeated = [...state.buffer].every(char => char === state.buffer[0]);
+    const term = repeated ? state.buffer[0] : state.buffer;
+    const start = state.enabled.indexOf(state.active) + (repeated ? 1 : 0);
+    for (let i = 0; i < state.enabled.length; i++) {
+      const row = state.enabled[(start + i + state.enabled.length) % state.enabled.length];
+      if (row.textContent.trim().toLocaleLowerCase().startsWith(term)) {
+        highlight(row);
+        break;
+      }
+    }
+  }
+
+  function handleKey(event, field) {
+    if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+    const key = event.key;
+    const wasOpen = opened?.field === field;
+    if (key === "Tab") {
+      if (wasOpen) close();
+      return;
+    }
+    if (key === "Escape") {
+      if (!wasOpen) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      return;
+    }
+    const activate = key === "Enter" || key === " ";
+    const navigate = ["ArrowDown", "ArrowUp", "Home", "End"].includes(key);
+    if (!activate && !navigate && key.length !== 1) return;
+    event.preventDefault();
+    if (!wasOpen) open(field);
+    if (!opened) return;
+    if (activate) {
+      if (wasOpen) choose(opened.active);
+      return;
+    }
+    if (!navigate) return typeAhead(key);
+    opened.buffer = "";
+    const rows = opened.enabled;
+    const index = rows.indexOf(opened.active);
+    if (key === "Home") highlight(rows[0]);
+    else if (key === "End") highlight(rows.at(-1));
+    else if (wasOpen) highlight(rows[Math.max(0, Math.min(rows.length - 1, index + (key === "ArrowDown" ? 1 : -1)))]);
+  }
+
+  function enhance(select) {
+    const existing = fields.get(select);
+    if (existing) return refresh(existing);
+    const labels = [...(select.labels || [])];
+    const names = labels.map(label => {
+      const copy = label.cloneNode(true);
+      copy.querySelectorAll("select,button,input,textarea").forEach(node => node.remove());
+      return copy.textContent.trim();
+    });
+    const labelledBy = (select.getAttribute("aria-labelledby") || "").split(/\s+/)
+      .map(id => id && document.getElementById(id)?.textContent.trim()).filter(Boolean).join(" ");
+    const button = document.createElement("button");
+    const value = document.createElement("span");
+    button.id = (select.id || "clinic-pick-" + (select.name || "field")) + "-trigger";
+    if (document.getElementById(button.id)) button.id += "-" + ++serial;
+    button.type = "button";
+    button.className = "pick-trigger";
+    button.setAttribute("role", "combobox");
+    button.setAttribute("aria-haspopup", "listbox");
+    button.setAttribute("aria-expanded", "false");
+    button.setAttribute("aria-label", labelledBy || select.getAttribute("aria-label") || names.filter(Boolean).join(" ") || select.name || "选择");
+    value.className = "pick-value";
+    const description = select.getAttribute("aria-describedby");
+    if (description) button.setAttribute("aria-describedby", description);
+    button.append(value);
+    select.after(button);
+    labels.forEach(label => { label.htmlFor = button.id; });
+    select.classList.add("pick-native");
+    select.hidden = true;
+    select.tabIndex = -1;
+    select.setAttribute("aria-hidden", "true");
+    const field = {select, button, value};
+    fields.set(select, field);
+    refresh(field);
+    select.addEventListener("change", () => refresh(field));
+    button.addEventListener("click", () => { if (opened?.field === field) close(); else open(field); });
+    button.addEventListener("keydown", event => handleKey(event, field));
+  }
+
+  function sync(root = document) {
+    if (!opened?.field.button.isConnected) close();
+    if (root.matches?.("select:not([multiple])")) enhance(root);
+    root.querySelectorAll("select:not([multiple])").forEach(enhance);
+  }
+
+  function dismissOutside(event) {
+    if (opened && !opened.menu.contains(event.target) && !opened.field.button.contains(event.target)) close();
+  }
+  document.addEventListener("pointerdown", dismissOutside, true);
+  document.addEventListener("focusin", dismissOutside, true);
+  document.addEventListener("cancel", event => {
+    if (opened && event.target.contains(opened.menu)) { event.preventDefault(); close(); }
+  }, true);
+  document.addEventListener("close", event => {
+    if (opened && event.target.contains(opened.menu)) close();
+  }, true);
+  window.addEventListener("scroll", schedulePosition, true);
+  window.addEventListener("resize", schedulePosition);
+  window.visualViewport?.addEventListener("scroll", schedulePosition);
+  window.visualViewport?.addEventListener("resize", schedulePosition);
+  return {sync, close, focusTarget: element => fields.get(element)?.button || element};
+})();
+
 const byId = id => document.getElementById(id);
 const workspace = byId("workspace");
 const dialog = byId("dialog");
@@ -321,6 +557,7 @@ function render() {
   const pages={schedule, records:recordsView,events:eventsView,reschedule};
   const content=pages[route.view]();
   workspace.innerHTML=content;
+  shellPickers.sync(workspace);
   for (const figure of workspace.querySelectorAll("figure[data-scene]")) {
     const template = byId(figure.dataset.scene+"-scene");
     figure.prepend(template.content.cloneNode(true));
@@ -343,6 +580,7 @@ async function load() {
   }
 }
 function openDialog(title, body, actionTitle="", callback=null) {
+  shellPickers.close();
   restoreFocus=document.activeElement;
   dialogRevision=state?.revision;
   byId("dialog-title").textContent=title;
@@ -350,8 +588,10 @@ function openDialog(title, body, actionTitle="", callback=null) {
   byId("dialog-error").hidden=true;
   byId("dialog-actions").innerHTML=button("close",callback?"返回":"知道了","button")+(callback?'<button type="submit" class="button primary">'+esc(actionTitle)+'</button>':"");
   submitDialog=callback;
+  shellPickers.sync(dialog);
   dialog.showModal();
-  (dialog.querySelector("input") || dialog.querySelector("select") || dialog.querySelector('[data-action="close"]')).focus();
+  const initial=dialog.querySelector("input") || dialog.querySelector("select") || dialog.querySelector('[data-action="close"]');
+  shellPickers.focusTarget(initial).focus();
 }
 const personAttributes='placeholder="例如 P005" pattern="P[0-9]{3,5}" maxlength="6" title="大写 P 加 3 至 5 位数字" autocomplete="off"';
 function quickBookingFields() {
@@ -377,6 +617,7 @@ function updateQuickBooking() {
   select.disabled=!chosen;
   const submit=dialog.querySelector('button[type="submit"]');
   submit.disabled=!chosen;
+  shellPickers.sync(dialog);
   submit.textContent=chosen && !chosen.available?"登记候补":"确认预约";
   const summary=byId("quick-summary");
   summary.dataset.mode=chosen?(chosen.available?"booking":"waiting"):"empty";
@@ -403,7 +644,7 @@ function openQuickBooking() {
     mutate({action:"join",slot_id:slot.id,person},success,"schedule/"+slot.id);
   });
   updateQuickBooking();
-  byId("quick-dept").focus();
+  shellPickers.focusTarget(byId("quick-dept")).focus();
 }
 function closeDialog() {
   if(!submitting) dialog.close();
@@ -492,6 +733,7 @@ function actions(action, btn) {
   } else if(action==="clear-records") {
     recordQuery="";recordStatus="";
     byId("record-search").value="";byId("record-status").value="";
+    shellPickers.sync(byId("record-status"));
     updateRecordResults();byId("record-search").focus();
   } else if(action==="advance") {
     openDialog("推进演示时钟",'<p>时间向前推进后，系统将处理到期保留及后续递补。当前时间为 '+esc(moment(state.now))+'。</p><label class="dialog-field">推进时长<select name="minutes"><option value="1">1 分钟</option><option value="10" selected>10 分钟</option><option value="30">30 分钟</option><option value="1440">24 小时</option></select></label>',"推进时间",data=>mutate({action,minutes:Number(data.get("minutes"))},"演示时钟已推进，最新号源状态已更新。"));
@@ -557,7 +799,7 @@ document.addEventListener("change",event=>{
   } else return;
   render();
   const replaced=el.id?byId(el.id):workspace.querySelector('[data-pending="'+CSS.escape(el.dataset.pending)+'"]');
-  replaced?.focus({preventScroll:true});
+  shellPickers.focusTarget(replaced)?.focus({preventScroll:true});
 });
 document.addEventListener("input",event=>{
   if(event.target.id==="record-search") {recordQuery=event.target.value;updateRecordResults();}

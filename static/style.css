@@ -96,6 +96,53 @@ h2,.calendar-title{font:680 clamp(17px,1.4vw,22px)/1.4 var(--ui);letter-spacing:
 .panel-filter{display:block;min-width:0;max-width:48%}
 select,input{max-width:100%;color:var(--ink);border:1px solid #cbd0d1;background:#fff;border-radius:6px;padding:7px 10px;font-size:13px}
 select{min-height:34px}
+.pick-trigger {
+  display:inline-flex; align-items:center; justify-content:space-between; gap:10px;
+  max-width:100%; min-width:0; min-height:34px; padding:6px 11px;
+  border:1px solid #bdc8c8; border-radius:6px; background:#fffefa; color:var(--ink);
+  font:500 13px/1.45 var(--ui); text-align:start;
+}
+.pick-value {min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.pick-trigger::after {
+  content:""; flex:none; width:6px; height:6px; margin:-3px 2px 0 0;
+  border:solid #536a70; border-width:0 1.5px 1.5px 0; transform:rotate(45deg);
+}
+.pick-trigger[aria-expanded=true] {border-color:#657d83; background:#f9faf6; box-shadow:0 0 0 1px #657d8333}
+.pick-trigger[aria-expanded=true]::after {margin-top:3px; transform:rotate(225deg)}
+.pick-trigger:focus-visible {outline:2px solid #506a72; outline-offset:2px}
+.pick-trigger:disabled {background:#f0f1ed; color:#687477; border-color:#d5dad6; opacity:1}
+.panel-filter .pick-trigger {min-width:min(94px,100%)}
+.lookup-tools .pick-trigger,.target-body .pick-trigger,.dialog-field .pick-trigger {width:100%; min-height:40px}
+.lookup-tools .pick-trigger {min-height:38px}
+.pick-list {
+  position:fixed; z-index:25; margin:0; padding:5px; list-style:none; overflow:auto;
+  overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#bac5c4 #fcfbf7;
+  border:1px solid #bac5c3; border-radius:9px; background:#fffefa; color:var(--ink);
+  box-shadow:0 7px 22px #253b412b,0 1px 4px #253b4114; user-select:none;
+}
+.pick-option {
+  position:relative; display:flex; align-items:center; width:100%; min-height:34px;
+  padding:6px 29px 6px 10px; border:0; border-radius:4px; background:transparent;
+  color:var(--ink); font:450 13px/1.5 var(--ui); text-align:start; white-space:normal;
+  overflow-wrap:anywhere; cursor:pointer;
+}
+.pick-option.is-active {background:#f3efe6; box-shadow:inset 0 0 0 1px #ddd5c7}
+.pick-option[aria-selected=true] {background:#e5edeb; color:#294951; font-weight:620}
+.pick-option[aria-selected=true]::after {
+  content:""; position:absolute; right:10px; top:50%; width:9px; height:5px;
+  border:solid currentColor; border-width:0 0 1.6px 1.6px; transform:translateY(-70%) rotate(-45deg);
+}
+.pick-option[aria-selected=true].is-active {box-shadow:inset 0 0 0 1px #bbcbc7}
+.pick-option[aria-disabled=true] {background:transparent; color:#687477; cursor:not-allowed}
+@media(hover:hover) {
+  .pick-trigger:enabled:hover {border-color:#7e9497}
+  .pick-option:not([aria-selected=true]):not([aria-disabled=true]):hover {background:#f3efe6}
+}
+@media(pointer:coarse) {.pick-option {min-height:42px}}
+@media(forced-colors:active) {
+  .pick-trigger:focus-visible,.pick-option.is-active {outline:2px solid Highlight; outline-offset:-2px}
+  .pick-option[aria-selected=true] {color:Highlight; font-weight:700}
+}
 .slots,.records,.event-list,.lookup-list,.record-history ol{list-style:none}
 .slot-button{position:relative;width:100%;display:grid;align-items:center;grid-template-columns:clamp(68px,6vw,92px) minmax(0,1fr) auto 10px;gap:14px;padding:10px 18px;min-height:62px;background:white;border:0;border-bottom:1px solid #e5e8e8;text-align:left}
 .slots li:last-child .slot-button{border-bottom:0}
@@ -402,6 +449,7 @@ dialog::backdrop{background:#101820a8}
   .lookup-intake .hospital-scene,.transfer-empty .hospital-scene {grid-column:2;grid-row:1}
   .lookup-controls .lookup-tools input,.lookup-controls .lookup-tools select {width:100%;min-height:34px}
   .lookup-controls .lookup-tools select {padding-inline:6px}
+  .lookup-controls .pick-trigger {min-height:34px; padding-inline:8px; gap:6px}
   .hospital-scene[data-scene=counter] img {object-position:48% 62%}
   .hospital-scene[data-scene=transfer] img {object-position:85% 48%}
   .transfer-intake,.transfer-intake .general-empty {display:contents}
