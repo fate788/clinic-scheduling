@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#302c3c">
+  <title>门诊候补与改约工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">跳到工作区</a>
+  <header class="mast"><div class="mast-inner">
+    <a class="brand" href="#schedule" aria-label="门诊调度，返回排班与候补">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>门诊调度</strong>
+    </a>
+    <nav aria-label="工作台导航">
+      <a data-nav="schedule" href="#schedule">排班与候补</a><a data-nav="reschedule" href="#reschedule">停诊改约</a><a data-nav="events" href="#events">事件记录</a>
+    </nav>
+    <button type="button" class="guide-button" data-action="guide"><span aria-hidden="true">?</span> 操作指引</button>
+  </div></header>
+  <main id="main" tabindex="-1">
+    <div class="page-head">
+      <div><h1 id="page-title" tabindex="-1">排班与候补</h1><p id="page-description">查看各班次的号源和候补顺序，在空位释放后处理限时确认。</p></div>
+      <div class="clock-box"><div><span>演示时钟 · 北京时间</span><strong id="clock">读取中</strong></div>
+        <button type="button" class="clock-button" data-action="advance" disabled>推进时间</button>
+      </div>
+    </div>
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+    <div id="workspace" aria-busy="true"><p class="initial">正在读取排班…</p></div>
+  </main>
+  <footer class="footer"><div><span>合成号源与虚构就诊编号</span><a href="https://github.com/fate788/clinic-scheduling">GitHub · @fate788 ↗</a></div><button type="button" class="text-button" data-action="reset" disabled>重置演示</button></footer>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <form id="dialog-form"><div class="dialog-head"><h2 id="dialog-title"></h2><button type="button" class="close-button" data-action="close" aria-label="关闭对话框">×</button></div>
+      <div id="dialog-body"></div><p class="dialog-error" role="alert" id="dialog-error" hidden></p>
+      <div id="dialog-actions" class="dialog-actions"></div>
+    </form>
+  </dialog>
+</body>
+</html>
