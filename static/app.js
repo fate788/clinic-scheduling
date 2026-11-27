@@ -186,8 +186,8 @@ function reschedule() {
       .sort((a,b)=>a.start.localeCompare(b.start)).slice(0,5);
     const openings=available.map(slot=>'<li><a href="#schedule/'+esc(slot.id)+'"><time datetime="'+esc(slot.start)+'">'+esc(moment(slot.start))+'</time>'+
       '<strong>'+esc(slotName(slot))+'</strong><span>余号 '+slot.available+'</span><i aria-hidden="true">›</i></a></li>').join("");
-    return '<section class="panel transfer-empty"><div class="transfer-intake"><div class="general-empty"><strong>当前没有待改约预约</strong><p>停诊班次的已确认预约会出现在这里。</p><a class="button" href="#schedule">返回预约日程 →</a></div></div>'+
-      sceneFigure("counter")+'</section>'+
+    return '<section class="panel transfer-empty"><div class="transfer-intake"><div class="general-empty"><div class="transfer-message"><strong>暂无待改约预约</strong><p>停诊班次的已确认预约会出现在这里。</p></div><div class="transfer-return"><a class="button" href="#schedule">返回预约日程 →</a></div></div></div>'+
+      sceneFigure("transfer")+'</section>'+
       (openings?'<section class="panel receiving-panel"><header class="panel-head"><h2>近期有余号的班次</h2></header><ul>'+openings+'</ul></section>':"");
   }
   const depts=[...new Set(all.map(r=>slotFor(r).department))];
@@ -580,6 +580,15 @@ workspace.addEventListener("keydown",event=>{
   event.preventDefault();
   selectCalendarDay(shiftDay(selectedDay,offsets[event.key]),'.calendar-day[aria-pressed="true"]');
 });
+// Reserve the actual footer height even when text wraps or the device's safe area changes.
+if ("ResizeObserver" in window) {
+  const footer=document.querySelector(".footer");
+  const footerObserver=new ResizeObserver(()=>{
+    const height=Math.ceil(footer.getBoundingClientRect().height);
+    document.documentElement.style.setProperty("--footer-height",height+"px");
+  });
+  footerObserver.observe(footer,{box:"border-box"});
+}
 render();
 load();
 
