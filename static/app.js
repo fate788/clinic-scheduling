@@ -4,7 +4,8 @@ const byId = id => document.getElementById(id);
 const workspace = byId("workspace");
 const dialog = byId("dialog");
 const titles = {
-  schedule: ["预约日程", "按日期查看出诊班次，办理预约与候补。"],
+  schedule: ["预约日程", "按日期查看班次、余号与候补。"],
+  records: ["预约查询", "按就诊编号、预约单或班次查找，核对当前状态和办理经过。"],
   reschedule: ["停诊改约", "将受影响的预约转至有余号的同科班次。"],
   events: ["事件记录", "按日期查看预约、候补及改约的办理经过。"]
 };
@@ -15,6 +16,8 @@ let department = "";
 let pendingDept = "";
 let targetId = "";
 let eventQuery = "";
+let recordQuery = "";
+let recordStatus = "";
 let selection = new Set();
 let submitting = false;
 let submitDialog = null;
@@ -35,8 +38,21 @@ function shiftDay(key, days) {
   date.setUTCDate(date.getUTCDate()+days);
   return date.toISOString().slice(0,10);
 }
-function readRequestedSlot() {
+function readRequestedRoute() {
   const route=getRoute();
+  if(route.view==="records") {
+    recordStatus=route.id==="status" && Object.hasOwn(recordLabels,route.detail)?route.detail:"";
+    recordQuery=route.query.get("q") || "";
+  }
+  if(route.view==="events") eventQuery=route.id || route.query.get("q") || "";
+  if(route.view==="reschedule" && route.id) {
+    const record=state?.records.find(r=>r.id===route.id && r.status==="pending");
+    if(record) {
+      pendingDept=slotFor(record).department;
+      selection=new Set([record.id]);
+      targetId="";
+    }
+  }
   if (route.view!=="schedule") return;
   const slot = state?.slots.find(s=>s.id===route.id);
   if (slot) {
@@ -68,9 +84,10 @@ function field(name, label, attributes="") {
   return '<label class="dialog-field">'+label+'<input name="'+name+'" type="text" '+attributes+' required></label>';
 }
 function getRoute() {
-  const [view,id,day] = location.hash.slice(1).split("/");
+  const [path,search] = location.hash.slice(1).split("?");
+  const [view,id,day] = path.split("/");
   const validDay=id==="date" && /^\d{4}-\d{2}-\d{2}$/.test(day || "") && !isNaN(dateValue(day)) && dateValue(day).toISOString().slice(0,10)===day;
-  return {view:Object.hasOwn(titles,view)?view:"schedule", id, day: validDay?day:""};
+  return {view:Object.hasOwn(titles,view)?view:"schedule", id, detail:day, day:validDay?day:"",query:new URLSearchParams(search)};
 }
 function note(text, failed=false) {
   const item = byId("notice");
@@ -114,20 +131,6 @@ function slotRow(s) {
     '<span class="slot-capacity"><span class="slot-usage '+style+'">'+usage+'</span>'+
     '<small class="slot-queue">'+(waiting?'候补 '+waiting+' 人':'共 '+s.capacity+' 个号源')+'</small></span><span class="chevron" aria-hidden="true">›</span></button></li>';
 }
-function capacitySummary(slots) {
-  const totals={booked:0,held:0,available:0};
-  for(const slot of slots.filter(s=>s.status==="open")) {
-    totals.booked+=slot.booked;
-    totals.held+=slot.held;
-    totals.available+=slot.available;
-  }
-  const groups=[["booked","已约"],["held","候补保留"],["available","可约"]];
-  const total=totals.booked+totals.held+totals.available;
-  const bar=groups.map(([key])=>'<i data-usage="'+key+'" style="flex:'+totals[key]+'"></i>').join("");
-  const legend=groups.map(([key,label])=>'<span data-usage="'+key+'" data-count="'+totals[key]+'">'+label+' '+totals[key]+'</span>').join("");
-  return '<div class="capacity-summary"><h3>当日可约号源</h3><strong>'+totals.available+' <small>/ '+total+' 个</small></strong>'+
-    '<div class="capacity-bar" aria-hidden="true">'+bar+'</div><div class="capacity-legend">'+legend+'</div></div>';
-}
 function rosterRow(record) {
   const id=esc(record.id), held=record.status==="held", waiting=record.status==="waiting";
   const flag=held?'<span class="tag held">待确认</span>':waiting?'<span class="tag">第 '+esc(record.position)+' 位</span>':"";
@@ -151,6 +154,15 @@ function roster(s) {
     sections.map(([name,items,empty])=>'<section class="roster-sub"><h3>'+name+' <span class="count">'+items.length+'</span></h3>'+
       (items.length?'<ul class="records">'+items.map(rosterRow).join("")+'</ul>':'<p class="minor-empty">'+empty+'</p>')+'</section>').join("")+'</section>';
 }
+function queueLinks() {
+  const queues = [["waiting","候补排队"],["held","留位待确认"],["pending","停诊待改约"]];
+  const links = queues.map(([status, label]) => {
+    const count = state.records.filter(record => record.status === status).length;
+    return '<a href="#records/status/'+status+'"><span>'+label+'</span><b>'+count+'</b><i aria-hidden="true">›</i></a>';
+  });
+  return '<section class="panel queue-panel"><header><h2>窗口待办</h2><span>全部日期</span></header>'+
+    '<div class="queue-links">'+links.join("")+'</div></section>';
+}
 function schedule() {
   const deps=[...new Set(state.slots.map(s=>s.department))];
   const slots=getSlots();
@@ -161,12 +173,13 @@ function schedule() {
   const daySlots=slots.filter(s=>dayKey(s.start)===selectedDay).sort((a,b)=>a.start.localeCompare(b.start));
   if(!daySlots.some(s=>s.id===selectedSlot)) selectedSlot=daySlots[0]?.id || "";
   const jump=nearestDay(slots,selectedDay);
-  const listing=daySlots.length ? '<ul class="slots">'+daySlots.map(slotRow).join("")+'</ul>'+capacitySummary(daySlots) :
+  const listing=daySlots.length ? '<ul class="slots">'+daySlots.map(slotRow).join("")+'</ul>' :
     '<div class="general-empty"><strong>当天没有排班</strong><p>'+esc(department || '所有科室')+'在此日期没有班次。</p>'+
     (jump?'<button type="button" class="button" data-calendar="available">查看 '+Number(jump.slice(5,7))+' 月 '+Number(jump.slice(8))+' 日的排班</button>':'')+'</div>';
-  return calendar(slots)+'<div class="board schedule-board"><section class="panel agenda-panel"><header class="panel-head"><div class="agenda-heading"><h2>'+fullDay.format(dateValue(selectedDay))+'</h2><span class="agenda-count">'+daySlots.length+' 个班次</span></div>'+
+  const overview=renderDayOverview(daySlots,selectedDay);
+  return '<div class="schedule-top">'+overview+calendar(slots)+'</div><div class="board schedule-board"><div class="agenda-column"><section class="panel agenda-panel"><header class="panel-head"><div class="agenda-heading"><h2>出诊时段</h2><span class="agenda-count">'+daySlots.length+' 个班次</span></div>'+
     '<label class="panel-filter"><span class="sr-only">筛选科室</span><select id="department">'+option("","全部科室",department)+deps.map(d=>option(d,d,department)).join("")+'</select></label></header>'+
-    listing+'</section>'+roster(currentSlot())+'</div>';
+    listing+'</section>'+queueLinks()+'</div>'+roster(currentSlot())+'</div>';
 }
 function reschedule() {
   const all=getPending();
@@ -207,10 +220,68 @@ function reschedule() {
     button("reschedule","办理改约","button primary",selection.size && targetId?"":"disabled")+'</div></section></div>';
 }
 const eventKinds={booking:"预约成功",join:"候补登记",offer:"候补留位",cancel:"取消记录",confirm:"确认预约",expire:"留位到期",advance:"推进时钟",suspend:"班次停诊",pending:"转待改约",reschedule:"改约完成"};
+const recordLabels={booked:"已预约",waiting:"候补中",held:"限时留位",pending:"待改约",cancelled:"已取消",expired:"已过期"};
+
+function matchingRecords() {
+  const query=recordQuery.trim().toLowerCase();
+  return state.records.filter(record=>{
+    if(recordStatus && record.status!==recordStatus) return false;
+    const slot=slotFor(record);
+    return [record.person,record.id,slot.id,slot.department,slot.label].some(value=>value.toLowerCase().includes(query));
+  }).reverse();
+}
+function recordRows(records) {
+  if(!records.length) {
+    const filtered=recordQuery || recordStatus;
+    return '<div class="general-empty"><strong>'+(filtered?'没有匹配的预约':'暂无预约记录')+'</strong>'+
+      (filtered?'<p>尝试其他编号或清除筛选。</p>'+button("clear-records","清除筛选","button"):'')+'</div>';
+  }
+  const headings='<div class="lookup-columns" aria-hidden="true"><span>就诊编号 / 预约单</span><span>科室 / 出诊时段</span><span>预约状态</span><span>办理记录</span></div>';
+  return headings+'<ul class="lookup-list">'+records.map(record=>{
+    const slot=slotFor(record);
+    const detail=record.status==="waiting"?'第 '+record.position+' 位':record.status==="held"?'保留至 '+moment(record.deadline):'';
+    return '<li class="lookup-row" data-record-id="'+esc(record.id)+'"><div class="lookup-ident"><strong>'+esc(record.person)+'</strong><small>预约单 '+esc(record.id)+'</small></div>'+
+      '<div class="lookup-slot"><strong>'+esc(slot.department)+' · '+esc(slot.label)+'</strong><small>'+esc(moment(slot.start))+' · '+esc(slot.id)+'</small></div>'+
+      '<div class="lookup-status"><span class="lookup-state" data-status="'+record.status+'">'+recordLabels[record.status]+'</span>'+(detail?'<small>'+esc(detail)+'</small>':'')+'</div>'+
+      '<div class="lookup-actions">'+button("record-detail","查看详情","small-button",'data-record="'+esc(record.id)+'" aria-label="查看预约 '+esc(record.id)+'"')+'</div></li>';
+  }).join("")+'</ul>';
+}
+function recordsView() {
+  const records=matchingRecords();
+  return '<section class="panel lookup-panel"><header class="panel-head"><h2>预约台账</h2><span id="record-count" class="count" role="status">'+records.length+' 笔记录</span></header>'+
+    '<div class="lookup-tools"><label class="lookup-search"><span class="sr-only">搜索预约</span><input id="record-search" type="search" placeholder="就诊编号、预约单或班次" value="'+esc(recordQuery)+'"></label>'+
+    '<label class="lookup-filter"><span class="sr-only">预约状态</span><select id="record-status">'+option("","全部状态",recordStatus)+
+    Object.entries(recordLabels).map(([key,label])=>option(key,label,recordStatus)).join("")+'</select></label></div>'+
+    '<div id="record-results">'+recordRows(records)+'</div></section>';
+}
+function updateRecordResults() {
+  const route=recordStatus?'/status/'+recordStatus:'';
+  const search=recordQuery?'?'+new URLSearchParams({q:recordQuery}):'';
+  history.replaceState(null,"","#records"+route+search);
+  const records=matchingRecords();
+  byId("record-count").textContent=records.length+' 笔记录';
+  byId("record-results").innerHTML=recordRows(records);
+}
+function openRecordDetail(record) {
+  const slot=slotFor(record);
+  const facts=[["就诊编号",record.person],["预约状态",recordLabels[record.status]],["出诊班次",slotName(slot)+" · "+slot.id],["预约时间",moment(slot.start)]];
+  if(record.status==="held") facts.push(["保留至",moment(record.deadline)]);
+  if(record.status==="waiting") facts.push(["候补顺序","第 "+record.position+" 位"]);
+  const events=state.events.filter(event=>event.record_id===record.id);
+  const historyList=events.map(event=>'<li><time datetime="'+esc(event.time)+'">'+esc(moment(event.time))+'</time><div><strong>'+esc(eventKinds[event.kind] || "办理记录")+'</strong><p>'+esc(event.text)+'</p></div></li>').join("");
+  const destination=record.status==="pending"?'#reschedule/'+record.id:'#schedule/'+slot.id;
+  openDialog("预约 "+record.id,
+    '<dl class="record-facts">'+facts.map(([key,value])=>'<div><dt>'+key+'</dt><dd>'+esc(value)+'</dd></div>').join("")+'</dl>'+
+    '<h3 class="history-heading">办理经过</h3>'+(historyList?'<ol class="record-history">'+historyList+'</ol>':'<p>暂无办理记录。</p>')+
+    '<div class="record-links"><a class="button" href="'+esc(destination)+'">'+(record.status==="pending"?'办理改约':'查看班次')+
+    '</a><a class="button" href="#events/'+esc(record.id)+'">查看事件记录</a></div>');
+}
 function eventItems() {
   const q=eventQuery.trim().toLocaleLowerCase();
+  const requestedRecord=getRoute().id;
   const days=new Map();
   for(const e of state.events) {
+    if(requestedRecord && e.record_id!==requestedRecord)continue;
     if(![e.text,e.slot_id,e.record_id,eventKinds[e.kind],moment(e.time)].join(" ").toLocaleLowerCase().includes(q))continue;
     const key=dayKey(e.time);
     if(!days.has(key))days.set(key,[]);
@@ -244,8 +315,9 @@ function render() {
   document.title=titles[route.view][0]+" · 门诊候补与改约工作台";
   if(!state) return;
   byId("clock").textContent=moment(state.now);
-  document.querySelectorAll('[data-action="advance"], [data-action="reset"]').forEach(b=>b.disabled=submitting);
-  const content=route.view==="schedule"?schedule():route.view==="events"?eventsView():reschedule();
+  document.querySelectorAll('[data-action="advance"], [data-action="reset"], [data-action="quick-book"]').forEach(b=>b.disabled=submitting);
+  const pages={schedule, records:recordsView,events:eventsView,reschedule};
+  const content=pages[route.view]();
   workspace.innerHTML=content;
   workspace.setAttribute("aria-busy","false");
   const all=byId("select-all");
@@ -256,7 +328,7 @@ async function load() {
     const response=await fetch("/api/state",{cache:"no-store"});
     if(!response.ok) throw Error();
     state=await response.json();
-    readRequestedSlot();
+    readRequestedRoute();
     render();
   } catch {
     workspace.setAttribute("aria-busy","false");
@@ -274,6 +346,58 @@ function openDialog(title, body, actionTitle="", callback=null) {
   submitDialog=callback;
   dialog.showModal();
   (dialog.querySelector("input") || dialog.querySelector("select") || dialog.querySelector('[data-action="close"]')).focus();
+}
+const personAttributes='placeholder="例如 P005" pattern="P[0-9]{3,5}" maxlength="6" title="大写 P 加 3 至 5 位数字" autocomplete="off"';
+function quickBookingFields() {
+  const open=state.slots.filter(s=>s.status==="open");
+  const depts=[...new Set(open.map(s=>s.department))];
+  return '<div class="booking-filters"><label class="dialog-field">科室<select id="quick-dept">'+option("","全部科室","")+depts.map(d=>option(d,d,"")).join("")+'</select></label>'+
+    '<label class="dialog-field">出诊日期<select id="quick-day"></select></label></div>'+
+    '<label class="quick-free check-label"><input id="quick-free" type="checkbox">仅看有余号的班次</label>'+
+    '<label class="dialog-field">选择班次<select id="quick-slot" name="slot" required></select></label>'+
+    '<p id="quick-summary" class="booking-summary" aria-live="polite"></p>'+field("person","虚构就诊编号",personAttributes);
+}
+function updateQuickBooking() {
+  const dept=byId("quick-dept").value;
+  const date=byId("quick-day");
+  const select=byId("quick-slot");
+  const open=state.slots.filter(s=>s.status==="open" && (!dept || s.department===dept)).sort((a,b)=>a.start.localeCompare(b.start));
+  const days=[...new Set(open.map(s=>dayKey(s.start)))];
+  const chosenDay=days.includes(date.value)?date.value:"";
+  date.innerHTML=option("","全部日期",chosenDay)+days.map(d=>option(d,fullDay.format(dateValue(d)),chosenDay)).join("");
+  const slots=open.filter(s=>(!chosenDay || dayKey(s.start)===chosenDay) && (!byId("quick-free").checked || s.available>0));
+  const chosen=slots.find(s=>s.id===select.value) || slots.find(s=>s.available>0) || slots[0];
+  select.innerHTML=chosen?slots.map(s=>option(s.id,s.id+' · '+moment(s.start)+' · '+slotName(s)+(s.available?' · 余号 '+s.available:' · 可候补'),chosen.id)).join(""):'<option value="">无可选班次</option>';
+  select.disabled=!chosen;
+  const submit=dialog.querySelector('button[type="submit"]');
+  submit.disabled=!chosen;
+  submit.textContent=chosen && !chosen.available?"登记候补":"确认预约";
+  const summary=byId("quick-summary");
+  summary.dataset.mode=chosen?(chosen.available?"booking":"waiting"):"empty";
+  if(!chosen) {
+    summary.textContent="当前条件下没有可登记的班次。";
+    return;
+  }
+  const queued=state.records.filter(r=>r.slot_id===chosen.id && r.status==="waiting").length;
+  summary.textContent=chosen.available?'剩余 '+chosen.available+' 个号源，提交后即确认预约。':'该班次已约满，当前 '+queued+' 人候补。提交后按登记顺序排队。';
+}
+function openQuickBooking() {
+  if(!state.slots.some(s=>s.status==="open")) {
+    openDialog("预约登记",'<p>当前没有开放登记的班次。</p>');
+    return;
+  }
+  openDialog("预约登记",quickBookingFields(),"确认预约",data=>{
+    const slot=state.slots.find(s=>s.id===data.get("slot") && s.status==="open");
+    if(!slot)return;
+    const person=String(data.get("person")).trim();
+    const success=updated=>{
+      const record=updated.records.filter(r=>r.person===person && r.slot_id===slot.id).at(-1);
+      return record?record.person+' · '+record.id+' '+recordLabels[record.status]+'，已定位到班次 '+slot.id+'。':"登记成功，已打开对应班次。";
+    };
+    mutate({action:"join",slot_id:slot.id,person},success,"schedule/"+slot.id);
+  });
+  updateQuickBooking();
+  byId("quick-dept").focus();
 }
 function closeDialog() {
   if(!submitting) dialog.close();
@@ -297,8 +421,8 @@ async function mutate(payload, success, nextView) {
     retryAction={key,id:crypto.randomUUID ? crypto.randomUUID() : [...crypto.getRandomValues(new Uint32Array(4))].map(n=>n.toString(16)).join("-")};
   }
   submitting=true;
-  const controls=[...dialog.querySelectorAll("button")];
-  controls.forEach(b=>b.disabled=true);
+  const controls=[...dialog.querySelectorAll("button,input,select")].filter(el=>!el.disabled);
+  controls.forEach(el=>el.disabled=true);
   const error=byId("dialog-error");
   error.hidden=true;
   let completed=false;
@@ -323,11 +447,19 @@ async function mutate(payload, success, nextView) {
     retryAction=null;
     completed=true;
     if(payload.action==="reset") {
-      department="";pendingDept="";selectedSlot="";selectedDay="";targetId="";selection.clear();eventQuery="";
+      department="";pendingDept="";selectedSlot="";selectedDay="";targetId="";selection.clear();eventQuery="";recordQuery="";recordStatus="";
     }
     if(payload.action==="reschedule")selection.clear();
-    if(nextView) {history.replaceState(null,"","#"+nextView);window.scrollTo(0,0);}
-    render();note(success);
+    if(nextView) {
+      const hash="#"+nextView;
+      if(nextView.startsWith("schedule/") && location.hash!==hash) history.pushState(null,"",hash);
+      else history.replaceState(null,"",hash);
+      readRequestedRoute();
+      window.scrollTo(0,0);
+    }
+    render();
+    note(typeof success==="function"?success(updated):success);
+    if(nextView?.startsWith("schedule/")) restoreFocus=byId("roster-top");
   } catch {
     error.textContent="没有收到服务结果。恢复连接后再次提交，可核对本次操作。";
     error.hidden=false;
@@ -335,25 +467,33 @@ async function mutate(payload, success, nextView) {
     submitting=false;
     controls.forEach(b=>b.disabled=false);
     if(completed)dialog.close();
-    document.querySelectorAll('[data-action="advance"], [data-action="reset"]').forEach(b=>b.disabled=!state);
+    document.querySelectorAll('[data-action="advance"], [data-action="reset"], [data-action="quick-book"]').forEach(b=>b.disabled=!state);
   }
 }
 function actions(action, btn) {
   if(action==="close") {closeDialog();return;}
   if(action==="retry") {load();return;}
   if(action==="guide") {
-    openDialog("操作指引",'<ol class="steps"><li><strong>释放号源</strong>在初始满员的 S01 班次取消一笔已确认预约，队首候补将获得限时保留。</li><li><strong>处理限时保留</strong>输入对应的虚构就诊编号确认，也可以推进演示时钟，查看保留到期后下一位如何递补。</li><li><strong>办理停诊改约</strong>选择仍有已确认预约的班次停诊，勾选待改约记录，再选择有余位的同科班次。一笔或多笔均可提交。</li></ol>');return;
+    openDialog("操作指引",'<ol class="steps"><li><strong>登记与查询</strong>点“快速登记”，按科室或日期选号并输入虚构就诊编号。到“预约查询”用编号找回预约单、查看状态和办理经过。</li><li><strong>释放号源</strong>在初始满员的 S01 班次取消一笔已确认预约，队首候补将获得限时保留。</li><li><strong>处理限时保留</strong>输入对应的虚构就诊编号确认，也可以推进演示时钟，查看保留到期后下一位如何递补。</li><li><strong>办理停诊改约</strong>选择仍有已确认预约的班次停诊，勾选待改约记录，再选择有余号的同科班次。一笔或多笔均可提交。</li></ol>');return;
   }
   if(!state || submitting)return;
   const slot=currentSlot();
   const record=state.records.find(r=>r.id===btn.dataset.record);
-  if(action==="advance") {
+  if(action==="quick-book") {
+    openQuickBooking();
+  } else if(action==="record-detail" && record) {
+    openRecordDetail(record);
+  } else if(action==="clear-records") {
+    recordQuery="";recordStatus="";
+    byId("record-search").value="";byId("record-status").value="";
+    updateRecordResults();byId("record-search").focus();
+  } else if(action==="advance") {
     openDialog("推进演示时钟",'<p>时间向前推进后，系统将处理到期保留及后续递补。当前时间为 '+esc(moment(state.now))+'。</p><label class="dialog-field">推进时长<select name="minutes"><option value="1">1 分钟</option><option value="10" selected>10 分钟</option><option value="30">30 分钟</option><option value="1440">24 小时</option></select></label>',"推进时间",data=>mutate({action,minutes:Number(data.get("minutes"))},"演示时钟已推进，最新号源状态已更新。"));
   } else if(action==="reset") {
     openDialog("重置当前演示",'<p>本工作区将恢复为初始排班，清除本次的预约变更和操作记录。</p>',"确认重置",()=>mutate({action},"已恢复初始排班。","schedule"));
   } else if(action==="join" && slot) {
     const title=slot.available?"登记预约":"登记候补";
-    openDialog(title,'<p>'+esc(slotText(slot))+'</p>'+field("person","虚构就诊编号",'placeholder="例如 P005" pattern="P[0-9]{3,5}" maxlength="6" title="大写 P 加 3 至 5 位数字" autocomplete="off"'),title,data=>mutate({action,slot_id:slot.id,person:String(data.get("person")).trim()},"已完成登记，请在本班次名单中核对结果。"));
+    openDialog(title,'<p>'+esc(slotText(slot))+'</p>'+field("person","虚构就诊编号",personAttributes),title,data=>mutate({action,slot_id:slot.id,person:String(data.get("person")).trim()},"已完成登记，请在本班次名单中核对结果。"));
   } else if(action==="confirm" && record) {
     openDialog("确认限时保留",'<p>记录 '+esc(record.id)+' 的保留截止于 '+esc(moment(record.deadline))+'。请核对名单并输入这笔记录对应的就诊编号。</p>'+field("person","确认人的虚构就诊编号",'placeholder="P 加 3 至 5 位数字" pattern="P[0-9]{3,5}" maxlength="6" autocomplete="off"'),"确认预约",data=>mutate({action,record_id:record.id,person:String(data.get("person")).trim()},"已确认保留号源。"));
   } else if(action==="cancel" && record) {
@@ -399,6 +539,8 @@ document.addEventListener("click",event=>{
 document.addEventListener("change",event=>{
   if(!state || submitting)return;
   const el=event.target;
+  if(["quick-dept","quick-day","quick-free","quick-slot"].includes(el.id)) {updateQuickBooking();return;}
+  if(el.id==="record-status") {recordStatus=el.value;updateRecordResults();return;}
   if(el.id==="department") {department=el.value;history.replaceState(null,"","#schedule/date/"+selectedDay);}
   else if(el.id==="pending-dept") {pendingDept=el.value;selection.clear();}
   else if(el.id==="target-slot") {targetId=el.value;}
@@ -412,10 +554,16 @@ document.addEventListener("change",event=>{
   replaced?.focus({preventScroll:true});
 });
 document.addEventListener("input",event=>{
-  if(event.target.id==="event-filter") {eventQuery=event.target.value;byId("event-list").innerHTML=eventItems();}
+  if(event.target.id==="record-search") {recordQuery=event.target.value;updateRecordResults();}
+  if(event.target.id==="event-filter") {
+    eventQuery=event.target.value;
+    history.replaceState(null,"","#events"+(eventQuery?'?'+new URLSearchParams({q:eventQuery}):''));
+    byId("event-list").innerHTML=eventItems();
+  }
 });
 window.addEventListener("hashchange",()=>{
-  readRequestedSlot();
+  if(dialog.open && !submitting) dialog.close();
+  readRequestedRoute();
   note("");render();window.scrollTo(0,0);
 });
 workspace.addEventListener("keydown",event=>{
@@ -428,3 +576,29 @@ workspace.addEventListener("keydown",event=>{
 });
 render();
 load();
+
+function renderDayOverview(daySlots, date) {
+  const open = daySlots.filter(slot => slot.status === "open");
+  const totals = {booked:0, held:0, available:0};
+  for (const slot of open) {
+    totals.booked += slot.booked;
+    totals.held += slot.held;
+    totals.available += slot.available;
+  }
+  const total = totals.booked + totals.held + totals.available;
+  const usedPercent = total ? 100 * (totals.booked + totals.held) / total : 0;
+  const bookedPercent = total ? 100 * totals.booked / total : 0;
+  const groups = [["booked", "已预约"], ["held", "候补留位"], ["available", "可约"]];
+  const legend = groups.map(([key, label]) =>
+    '<span data-usage="'+key+'" data-count="'+totals[key]+'">'+label+' <b>'+totals[key]+'</b></span>'
+  ).join("");
+  const available = total ? totals.available : "—";
+  const caption = total ? ' / '+total+' 个' : daySlots.length ? ' 暂无开放班次' : ' 当天无排班';
+  return '<section class="day-overview'+(daySlots.length?' capacity-summary':'')+'" aria-label="所选日期号源">'+
+    '<div class="overview-data"><div class="overview-date"><i aria-hidden="true"></i><time datetime="'+esc(date)+'">'+
+    fullDay.format(dateValue(date))+'</time><span>'+esc(department || "全部科室")+'</span></div>'+
+    '<h2>当日可约号源</h2><div class="overview-value"><strong>'+available+'</strong><span>'+caption+'</span></div>'+
+    '<div class="capacity-legend">'+legend+'</div></div>'+
+    '<div class="dial-stage"><div class="occupancy-dial" style="--booked:'+bookedPercent+'%;--sweep:'+usedPercent+'%">'+
+    '<div class="dial-face"><strong>'+(total?Math.round(usedPercent)+'<small>%</small>':'—')+'</strong><span>号源占用率</span></div></div></div></section>';
+}
