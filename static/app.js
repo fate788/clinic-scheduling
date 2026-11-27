@@ -4,10 +4,7 @@ const byId = id => document.getElementById(id);
 const workspace = byId("workspace");
 const dialog = byId("dialog");
 const titles = {
-  schedule: ["预约日程", "按日期查看班次、余号与候补。"],
-  records: ["预约查询", "按就诊编号、预约单或班次查找，核对当前状态和办理经过。"],
-  reschedule: ["停诊改约", "将受影响的预约转至有余号的同科班次。"],
-  events: ["事件记录", "按日期查看预约、候补及改约的办理经过。"]
+  schedule: "预约日程", records: "预约查询", reschedule: "停诊改约", events: "事件记录"
 };
 let state;
 let selectedSlot = "";
@@ -115,7 +112,7 @@ function calendar(slots) {
     return '<button type="button" class="calendar-day'+(count?' has-slots':'')+(date===today?' is-today':'')+'" tabindex="'+(date===selectedDay?'0':'-1')+'" data-date="'+date+
       '" aria-pressed="'+(date===selectedDay)+'" aria-label="'+fullDay.format(dateValue(date))+'，'+status+'"'+(date===today?' aria-current="date"':'')+'>'+
       '<span class="day-week">'+weekday+'</span><strong class="day-number">'+Number(date.slice(8))+'</strong>'+
-      '<span class="day-status">'+status+'</span></button>';
+      '<span class="day-status">'+(count?status:"")+'</span></button>';
   });
   return '<section class="calendar-strip" aria-label="周排班日历"><header class="calendar-head"><h2 class="calendar-title">'+span+'</h2>'+
     '<div class="calendar-tools"><button type="button" data-calendar="prev" aria-label="上一周">‹</button><button type="button" data-calendar="today" aria-label="返回演示当天">今天</button><button type="button" data-calendar="next" aria-label="下一周">›</button></div>'+
@@ -176,8 +173,8 @@ function schedule() {
   const listing=daySlots.length ? '<ul class="slots">'+daySlots.map(slotRow).join("")+'</ul>' :
     '<div class="general-empty"><strong>当天没有排班</strong><p>'+esc(department || '所有科室')+'在此日期没有班次。</p>'+
     (jump?'<button type="button" class="button" data-calendar="available">查看 '+Number(jump.slice(5,7))+' 月 '+Number(jump.slice(8))+' 日的排班</button>':'')+'</div>';
-  const overview=renderDayOverview(daySlots,selectedDay);
-  return '<div class="schedule-top">'+overview+calendar(slots)+'</div><div class="board schedule-board"><div class="agenda-column"><section class="panel agenda-panel"><header class="panel-head"><div class="agenda-heading"><h2>出诊时段</h2><span class="agenda-count">'+daySlots.length+' 个班次</span></div>'+
+  const overview=renderDayOverview(daySlots,selectedDay,calendar(slots));
+  return overview+'<div class="board schedule-board"><div class="agenda-column"><section class="panel agenda-panel"><header class="panel-head"><div class="agenda-heading"><h2>出诊时段</h2><span class="agenda-count">'+daySlots.length+' 个班次</span></div>'+
     '<label class="panel-filter"><span class="sr-only">筛选科室</span><select id="department">'+option("","全部科室",department)+deps.map(d=>option(d,d,department)).join("")+'</select></label></header>'+
     listing+'</section>'+queueLinks()+'</div>'+roster(currentSlot())+'</div>';
 }
@@ -185,7 +182,13 @@ function reschedule() {
   const all=getPending();
   if(!all.length) {
     selection.clear(); targetId="";
-    return '<section class="panel transfer-empty"><header class="panel-head"><h2>待改约名单</h2><span class="count">0</span></header><div class="general-empty"><strong>当前没有待改约预约</strong><p>停诊班次的已确认预约会出现在这里。</p><a class="button" href="#schedule">返回预约日程 →</a></div></section>';
+    const available=state.slots.filter(slot=>slot.status==="open" && slot.available>0)
+      .sort((a,b)=>a.start.localeCompare(b.start)).slice(0,5);
+    const openings=available.map(slot=>'<li><a href="#schedule/'+esc(slot.id)+'"><time datetime="'+esc(slot.start)+'">'+esc(moment(slot.start))+'</time>'+
+      '<strong>'+esc(slotName(slot))+'</strong><span>余号 '+slot.available+'</span><i aria-hidden="true">›</i></a></li>').join("");
+    return '<section class="panel transfer-empty"><div class="transfer-intake"><div class="general-empty"><strong>当前没有待改约预约</strong><p>停诊班次的已确认预约会出现在这里。</p><a class="button" href="#schedule">返回预约日程 →</a></div></div>'+
+      sceneFigure("counter")+'</section>'+
+      (openings?'<section class="panel receiving-panel"><header class="panel-head"><h2>近期有余号的班次</h2></header><ul>'+openings+'</ul></section>':"");
   }
   const depts=[...new Set(all.map(r=>slotFor(r).department))];
   if(!depts.includes(pendingDept)) pendingDept=depts[0];
@@ -248,10 +251,10 @@ function recordRows(records) {
 }
 function recordsView() {
   const records=matchingRecords();
-  return '<section class="panel lookup-panel"><header class="panel-head"><h2>预约台账</h2><span id="record-count" class="count" role="status">'+records.length+' 笔记录</span></header>'+
+  return '<section class="panel lookup-panel"><div class="lookup-intake"><div class="lookup-controls"><header class="panel-head"><h2>预约台账</h2><span id="record-count" class="count" role="status">'+records.length+' 笔记录</span></header>'+
     '<div class="lookup-tools"><label class="lookup-search"><span class="sr-only">搜索预约</span><input id="record-search" type="search" placeholder="就诊编号、预约单或班次" value="'+esc(recordQuery)+'"></label>'+
     '<label class="lookup-filter"><span class="sr-only">预约状态</span><select id="record-status">'+option("","全部状态",recordStatus)+
-    Object.entries(recordLabels).map(([key,label])=>option(key,label,recordStatus)).join("")+'</select></label></div>'+
+    Object.entries(recordLabels).map(([key,label])=>option(key,label,recordStatus)).join("")+'</select></label></div></div>'+sceneFigure("counter")+'</div>'+
     '<div id="record-results">'+recordRows(records)+'</div></section>';
 }
 function updateRecordResults() {
@@ -310,15 +313,18 @@ function selectCalendarDay(day, focusSelector) {
 function render() {
   const route=getRoute();
   document.querySelectorAll("[data-nav]").forEach(a=>a.dataset.nav===route.view?a.setAttribute("aria-current","page"):a.removeAttribute("aria-current"));
-  byId("page-title").textContent=titles[route.view][0];
-  byId("page-description").textContent=titles[route.view][1];
-  document.title=titles[route.view][0]+" · 门诊候补与改约工作台";
+  byId("page-title").textContent=titles[route.view];
+  document.title=titles[route.view]+" · 门诊候补与改约工作台";
   if(!state) return;
   byId("clock").textContent=moment(state.now);
   document.querySelectorAll('[data-action="advance"], [data-action="reset"], [data-action="quick-book"]').forEach(b=>b.disabled=submitting);
   const pages={schedule, records:recordsView,events:eventsView,reschedule};
   const content=pages[route.view]();
   workspace.innerHTML=content;
+  for (const figure of workspace.querySelectorAll("figure[data-scene]")) {
+    const template = byId(figure.dataset.scene+"-scene");
+    figure.prepend(template.content.cloneNode(true));
+  }
   workspace.setAttribute("aria-busy","false");
   const all=byId("select-all");
   if(all) all.indeterminate=selection.size>0 && !all.checked;
@@ -577,7 +583,11 @@ workspace.addEventListener("keydown",event=>{
 render();
 load();
 
-function renderDayOverview(daySlots, date) {
+function sceneFigure(scene) {
+  return '<figure class="hospital-scene" data-scene="'+scene+'"></figure>';
+}
+
+function renderDayOverview(daySlots, date, weekCalendar) {
   const open = daySlots.filter(slot => slot.status === "open");
   const totals = {booked:0, held:0, available:0};
   for (const slot of open) {
@@ -593,12 +603,12 @@ function renderDayOverview(daySlots, date) {
     '<span data-usage="'+key+'" data-count="'+totals[key]+'">'+label+' <b>'+totals[key]+'</b></span>'
   ).join("");
   const available = total ? totals.available : "—";
-  const caption = total ? ' / '+total+' 个' : daySlots.length ? ' 暂无开放班次' : ' 当天无排班';
-  return '<section class="day-overview'+(daySlots.length?' capacity-summary':'')+'" aria-label="所选日期号源">'+
-    '<div class="overview-data"><div class="overview-date"><i aria-hidden="true"></i><time datetime="'+esc(date)+'">'+
+  const caption = total ? ' / '+total+' 个号源' : daySlots.length ? '暂无开放班次' : '当天无排班';
+  return '<section class="day-overview'+(daySlots.length?' capacity-summary':'')+'" aria-label="所选日期号源">'+sceneFigure("lobby")+
+    '<div class="overview-data"><div class="overview-date"><time datetime="'+esc(date)+'">'+
     fullDay.format(dateValue(date))+'</time><span>'+esc(department || "全部科室")+'</span></div>'+
-    '<h2>当日可约号源</h2><div class="overview-value"><strong>'+available+'</strong><span>'+caption+'</span></div>'+
-    '<div class="capacity-legend">'+legend+'</div></div>'+
-    '<div class="dial-stage"><div class="occupancy-dial" style="--booked:'+bookedPercent+'%;--sweep:'+usedPercent+'%">'+
-    '<div class="dial-face"><strong>'+(total?Math.round(usedPercent)+'<small>%</small>':'—')+'</strong><span>号源占用率</span></div></div></div></section>';
+    '<div class="overview-totals"><div><h2>当日可约号源</h2><div class="overview-value"><strong>'+available+'</strong><span>'+caption+'</span></div></div>'+
+    '<div class="overview-mix"><div class="usage-note">号源占用率 <strong>'+(total?Math.round(usedPercent)+'%':'—')+'</strong></div>'+
+    '<div class="capacity-track" aria-hidden="true" style="--booked:'+bookedPercent+'%;--used:'+usedPercent+'%"></div>'+
+    '<div class="capacity-legend">'+legend+'</div></div></div></div>'+weekCalendar+'</section>';
 }
